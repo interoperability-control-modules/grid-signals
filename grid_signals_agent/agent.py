@@ -41,6 +41,7 @@ import logging
 import pandas as pd
 import sys
 import os
+import stat
 import gevent
 from datetime import datetime, timedelta
 from volttron.platform.agent import utils
@@ -58,6 +59,55 @@ from co2_signal import co2_api
 utils.setup_logging()
 _log = logging.getLogger(__name__)
 __version__ = '1.0'
+
+
+KEY_FILE_ENV = "ELECTRICITY_MAPS_API_KEY_FILE"
+
+
+MAX_KEY_FILE_BYTES = 4096
+
+
+class NotARegularFile(OSError):
+    pass
+
+
+class KeyFileTooLarge(OSError):
+    pass
+
+
+class KeyNotPrintableAscii(ValueError):
+    pass
+
+
+def _read_key_file(path):
+    """Return the stripped key file content, or "" when it cannot be used.
+
+    Only the path and the error type are logged; an error message can carry content.
+    """
+    # O_NONBLOCK so opening a FIFO with no writer returns instead of hanging.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
+        _log.error("Electricity Maps key file %s unreadable: %s", path, type(exc).__name__)
+        return ""
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            raise IsADirectoryError(path)
+        if not stat.S_ISREG(mode):
+            raise NotARegularFile(path)
+        raw = os.read(fd, MAX_KEY_FILE_BYTES + 1)
+        if len(raw) > MAX_KEY_FILE_BYTES:
+            raise KeyFileTooLarge(path)
+        key = raw.decode("utf-8-sig").strip()
+        if not all("!" <= char <= "~" for char in key):
+            raise KeyNotPrintableAscii(path)
+        return key
+    except (OSError, ValueError) as exc:
+        _log.error("Electricity Maps key file %s unreadable: %s", path, type(exc).__name__)
+        return ""
+    finally:
+        os.close(fd)
 
 
 class GridSignalAgent(Agent):
@@ -165,9 +215,16 @@ class GridSignalAgent(Agent):
             if self.co2_config:
                 # Log what loaded without the config contents: it holds the API key.
                 co2_api_info = self.co2_config.get("API_information", {})
-                co2_api_key_value = co2_api_info.get("API_key")
-                # Only a string can be a key; True or 123 would stringify into a bogus token.
-                co2_api_key = co2_api_key_value.strip() if isinstance(co2_api_key_value, str) else ""
+                key_file = os.environ.get(KEY_FILE_ENV)
+                if key_file:
+                    # A key file replaces the config key, so the key never sits in the config store.
+                    if "API_key" in co2_api_info:
+                        _log.info("API_key in config ignored: %s is set", KEY_FILE_ENV)
+                    co2_api_key = _read_key_file(key_file)
+                else:
+                    co2_api_key_value = co2_api_info.get("API_key")
+                    # Only a string can be a key; True or 123 would stringify into a bogus token.
+                    co2_api_key = co2_api_key_value.strip() if isinstance(co2_api_key_value, str) else ""
                 key_usable = bool(co2_api_key) and not co2_api_key.startswith("<")
                 _log.debug(
                     "Co2 config loaded: zone=%s api_key_set=%s",
