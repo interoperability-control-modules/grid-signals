@@ -102,6 +102,7 @@ a rotated key takes effect on the next update.
 
 - An empty file, or content starting with `<`, means no key: CO2 signals stay off.
 - An unreadable path logs the path and the error type only, and CO2 stays off.
+- The path must be a regular file of at most 4096 bytes, and the key must be printable ASCII with no spaces or line breaks (a leading UTF-8 byte order mark is dropped). Anything else logs the path and an error type and leaves CO2 off.
 - An unset or empty variable leaves the config `API_key` in use, as before.
 
 ## Behavior and published topics

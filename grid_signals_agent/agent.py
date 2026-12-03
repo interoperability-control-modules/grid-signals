@@ -41,6 +41,7 @@ import logging
 import pandas as pd
 import sys
 import os
+import stat
 import gevent
 from datetime import datetime, timedelta
 from volttron.platform.agent import utils
@@ -63,17 +64,50 @@ __version__ = '1.0'
 KEY_FILE_ENV = "ELECTRICITY_MAPS_API_KEY_FILE"
 
 
+MAX_KEY_FILE_BYTES = 4096
+
+
+class NotARegularFile(OSError):
+    pass
+
+
+class KeyFileTooLarge(OSError):
+    pass
+
+
+class KeyNotPrintableAscii(ValueError):
+    pass
+
+
 def _read_key_file(path):
-    """Return the stripped key file content, or "" when it cannot be read.
+    """Return the stripped key file content, or "" when it cannot be used.
 
     Only the path and the error type are logged; an error message can carry content.
     """
+    # O_NONBLOCK so opening a FIFO with no writer returns instead of hanging.
     try:
-        with open(path, "r", encoding="utf-8") as key_file:
-            return key_file.read().strip()
-    except (OSError, UnicodeDecodeError) as exc:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as exc:
         _log.error("Electricity Maps key file %s unreadable: %s", path, type(exc).__name__)
         return ""
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            raise IsADirectoryError(path)
+        if not stat.S_ISREG(mode):
+            raise NotARegularFile(path)
+        raw = os.read(fd, MAX_KEY_FILE_BYTES + 1)
+        if len(raw) > MAX_KEY_FILE_BYTES:
+            raise KeyFileTooLarge(path)
+        key = raw.decode("utf-8-sig").strip()
+        if not all("!" <= char <= "~" for char in key):
+            raise KeyNotPrintableAscii(path)
+        return key
+    except (OSError, ValueError) as exc:
+        _log.error("Electricity Maps key file %s unreadable: %s", path, type(exc).__name__)
+        return ""
+    finally:
+        os.close(fd)
 
 
 class GridSignalAgent(Agent):
